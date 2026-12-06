@@ -20,19 +20,15 @@ use zip::ZipArchive;
 struct Parameter {
     /// The name of image file, e.g. openwrt-24.10.2-x86-64-generic-squashfs-combined-efi.img.
     /// Supported ending with bz2, bzip2, gz, lzma, qcow2, raw, xz, zst, and zip extensions file.
-    #[arg(
-        short = 'n',
-        long = "image-name",
-        help = "the name of image file, e.g. openwrt-24.10.2-x86-64-generic-squashfs-combined-efi.img.\nSupported ending with bz2, bzip2, gz, lzma, qcow2, raw, xz, zst, and zip extensions file."
-    )]
-    image_name: PathBuf,
+    #[arg(short = 'f', long = "image-file")]
+    image_file: PathBuf,
 
-    /// The ID of VM for Proxmox VE, e.g. '100'.
-    #[arg(short = 'i', long = "vm-id", help = "the ID of VM for Proxmox VE, e.g. '100'.")]
-    vm_id: usize,
+    /// The ID of VM for Proxmox VE (100-999999999), e.g. '100'.
+    #[arg(long = "vm-id", value_parser = clap::value_parser!(u32).range(100..=999999999))]
+    vm_id: u32,
 
     /// Storage pool of Proxmox VE.
-    #[arg(short = 's', long, default_value = "local-lvm", help = "Storage pool of Proxmox VE.")]
+    #[arg(short = 's', long, default_value = "local-lvm")]
     storage: String,
 }
 
@@ -49,7 +45,7 @@ fn main() {
 
 fn run(parameter: Parameter) -> Result<()> {
     let image_path = parameter
-        .image_name
+        .image_file
         .canonicalize()
         .context("Failed to canonicalize image path")?;
 

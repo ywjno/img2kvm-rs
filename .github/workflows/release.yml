@@ -47,20 +47,22 @@ jobs:
 
             ### Usage
             ```bash
-            img2kvm -n <IMAGE_FILE> -i <VM_ID> -s <STORAGE>
+            img2kvm -f <IMAGE_FILE> --vm-id <VM_ID> -s <STORAGE>
             ```
 
             ### Example
             ```bash
-            img2kvm -n openwrt-24.10.2.img.gz -i 100 -s local-lvm
+            img2kvm -f openwrt-24.10.2.img.gz --vm-id 100 -s local-lvm
             ```
 
             ### Supported Formats
-            - `.img`, `.iso` (raw images)
+            - `.img`, `.iso`, `.raw` (raw images)
+            - `.qcow2` (qcow2 images)
             - `.gz` (gzip compressed)
             - `.xz` (xz compressed)
             - `.lzma` (lzma compressed)
             - `.bz2`, `.bzip2` (bzip2 compressed)
+            - `.zst` (zstandard compressed)
             - `.zip` (zip archives)
           files: |
             ./target/x86_64-unknown-linux-gnu/release/img2kvm
