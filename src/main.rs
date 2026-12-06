@@ -12,17 +12,18 @@ use clap::Parser;
 use flate2::read::GzDecoder;
 use lzma_rust2::{LzmaReader, XzReader};
 use once_cell::sync::Lazy;
+use ruzstd::decoding::StreamingDecoder;
 use zip::ZipArchive;
 
 #[derive(Debug, Parser)]
 #[command(name = "img2kvm", about = "A utility that convert disk image in Proxmox VE.")]
 struct Parameter {
     /// The name of image file, e.g. openwrt-24.10.2-x86-64-generic-squashfs-combined-efi.img.
-    /// Supported ending with bz2, bzip2, gz, lzma, qcow2, raw, xz, and zip extensions file.
+    /// Supported ending with bz2, bzip2, gz, lzma, qcow2, raw, xz, zst, and zip extensions file.
     #[arg(
         short = 'n',
         long = "image-name",
-        help = "the name of image file, e.g. openwrt-24.10.2-x86-64-generic-squashfs-combined-efi.img.\nSupported ending with bz2, bzip2, gz, lzma, qcow2, raw, xz, and zip extensions file."
+        help = "the name of image file, e.g. openwrt-24.10.2-x86-64-generic-squashfs-combined-efi.img.\nSupported ending with bz2, bzip2, gz, lzma, qcow2, raw, xz, zst, and zip extensions file."
     )]
     image_name: PathBuf,
 
@@ -67,6 +68,7 @@ fn run(parameter: Parameter) -> Result<()> {
         "gz" => decompress_gz_file(image_path)?,
         "lzma" => decompress_lzma_file(image_path)?,
         "xz" => decompress_xz_file(image_path)?,
+        "zst" | "zstd" => decompress_zst_file(image_path)?,
         "zip" => decompress_zip_file(image_path)?,
         "img" | "iso" | "raw" => {
             is_image_file = true;
@@ -212,6 +214,29 @@ fn decompress_lzma_file(file_path: PathBuf) -> Result<PathBuf> {
     let file_stem = file_path
         .file_stem()
         .context("Failed to get file stem from lzma file")?;
+    let image_path = WORK_DIR.join(file_stem);
+
+    let mut image_file = File::create(&image_path)
+        .with_context(|| format!("Failed to create decompressed file: {}", image_path.display()))?;
+    image_file
+        .write_all(&buffer)
+        .context("Failed to write decompressed data")?;
+
+    Ok(image_path)
+}
+
+fn decompress_zst_file(file_path: PathBuf) -> Result<PathBuf> {
+    println!("decompress zst file {}...", file_path.display());
+
+    let file = File::open(&file_path).with_context(|| format!("Failed to open zst file: {}", file_path.display()))?;
+    let mut decoder = StreamingDecoder::new(file).context("Failed to create zst decoder")?;
+
+    let mut buffer = Vec::new();
+    decoder
+        .read_to_end(&mut buffer)
+        .context("Failed to decompress zst file")?;
+
+    let file_stem = file_path.file_stem().context("Failed to get file stem from zst file")?;
     let image_path = WORK_DIR.join(file_stem);
 
     let mut image_file = File::create(&image_path)
