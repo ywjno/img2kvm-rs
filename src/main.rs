@@ -18,11 +18,11 @@ use zip::ZipArchive;
 #[command(name = "img2kvm", about = "A utility that convert disk image in Proxmox VE.")]
 struct Parameter {
     /// The name of image file, e.g. openwrt-24.10.2-x86-64-generic-squashfs-combined-efi.img.
-    /// Supported ending with 7z, bz2, bzip2, gz, lzma, xz, and zip extensions file.
+    /// Supported ending with bz2, bzip2, gz, lzma, qcow2, raw, xz, and zip extensions file.
     #[arg(
         short = 'n',
         long = "image-name",
-        help = "the name of image file, e.g. openwrt-24.10.2-x86-64-generic-squashfs-combined-efi.img.\nSupported ending with 7z, bz2, bzip2, gz, lzma, xz, and zip extensions file."
+        help = "the name of image file, e.g. openwrt-24.10.2-x86-64-generic-squashfs-combined-efi.img.\nSupported ending with bz2, bzip2, gz, lzma, qcow2, raw, xz, and zip extensions file."
     )]
     image_name: PathBuf,
 
@@ -61,14 +61,20 @@ fn run(parameter: Parameter) -> Result<()> {
         .context("File has no valid extension")?;
 
     let mut is_image_file = false;
+    let mut input_format = "raw";
     let processed_image_path = match extension.as_str() {
         "bz2" | "bzip2" => decompress_bz2_file(image_path)?,
         "gz" => decompress_gz_file(image_path)?,
         "lzma" => decompress_lzma_file(image_path)?,
         "xz" => decompress_xz_file(image_path)?,
         "zip" => decompress_zip_file(image_path)?,
-        "img" | "iso" => {
+        "img" | "iso" | "raw" => {
             is_image_file = true;
+            image_path
+        }
+        "qcow2" => {
+            is_image_file = true;
+            input_format = "qcow2";
             image_path
         }
         _ => bail!("Unsupported file extension: {}", extension),
@@ -81,7 +87,7 @@ fn run(parameter: Parameter) -> Result<()> {
     let output = Command::new("qemu-img")
         .arg("convert")
         .arg("-f")
-        .arg("raw")
+        .arg(input_format)
         .arg("-O")
         .arg("qcow2")
         .arg(&processed_image_path)
@@ -223,7 +229,7 @@ fn decompress_zip_file(file_path: PathBuf) -> Result<PathBuf> {
     let file = File::open(&file_path).with_context(|| format!("Failed to open zip file: {}", file_path.display()))?;
     let mut archive = ZipArchive::new(&file).context("Failed to read zip archive")?;
 
-    if archive.len() == 0 {
+    if archive.is_empty() {
         bail!("ZIP file is empty");
     }
 
