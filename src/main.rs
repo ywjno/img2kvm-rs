@@ -1,17 +1,15 @@
-use std::{
-    env,
-    fs::{self, File},
-    io::{Read, Write},
-    path::PathBuf,
-    process::{exit, Command},
-};
+use std::env;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{exit, Command};
+use std::sync::LazyLock;
 
 use anyhow::{bail, Context, Result};
 use bzip2::read::MultiBzDecoder;
 use clap::Parser;
 use flate2::read::GzDecoder;
 use lzma_rust2::{LzmaReader, XzReader};
-use once_cell::sync::Lazy;
 use ruzstd::decoding::StreamingDecoder;
 use zip::ZipArchive;
 
@@ -32,7 +30,7 @@ struct Parameter {
     storage: String,
 }
 
-static WORK_DIR: Lazy<PathBuf> = Lazy::new(|| env::current_dir().expect("Failed to get current directory"));
+static WORK_DIR: LazyLock<PathBuf> = LazyLock::new(|| env::current_dir().expect("Failed to get current directory"));
 
 fn main() {
     let parameter = Parameter::parse();

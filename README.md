@@ -24,16 +24,6 @@ The image file supports files ending with `iso`, `img`, `qcow2`, and `raw` (used
 
 ### How to Build
 
-Before executing the command `cargo build --release`, you need to install `liblzma` library.
-
-- In windwos
-
-  ```bash
-  > vcpkg install liblzma:x64-windows-static-md
-  ```
-
-- In Linux like Ubuntu
-
-  ```bash
-  sudo apt-get install liblzma-dev
-  ```
+```bash
+cargo build --release
+```
