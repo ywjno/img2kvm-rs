@@ -2,7 +2,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{exit, Command};
+use std::process::{exit, Command, Stdio};
 use std::sync::LazyLock;
 
 use anyhow::{bail, Context, Result};
@@ -76,46 +76,56 @@ fn run(parameter: Parameter) -> Result<()> {
         _ => bail!("Unsupported file extension: {}", extension),
     };
 
-    let vmdisk_name = WORK_DIR.join("img2kvm_temp.qcow2");
+    let is_qcow2 = extension.as_str() == "qcow2";
+    let vmdisk_name = if is_qcow2 {
+        println!("--- image file is qcow2, skip convert to qcow2");
+        processed_image_path.clone()
+    } else {
+        let vmdisk_name = WORK_DIR.join("img2kvm_temp.qcow2");
 
-    // Convert image to qcow2 format
-    println!("--- convert img to qcow2...");
-    let output = Command::new("qemu-img")
-        .arg("convert")
-        .arg("-f")
-        .arg(input_format)
-        .arg("-O")
-        .arg("qcow2")
-        .arg(&processed_image_path)
-        .arg(&vmdisk_name)
-        .output()
-        .context("Failed to execute qemu-img command")?;
+        // Convert image to qcow2 format
+        println!("--- convert img to qcow2...");
+        let status = Command::new("qemu-img")
+            .arg("convert")
+            .arg("-f")
+            .arg(input_format)
+            .arg("-O")
+            .arg("qcow2")
+            .arg(&processed_image_path)
+            .arg(&vmdisk_name)
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .context("Failed to execute qemu-img command")?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("qemu-img failed: {}", stderr);
-    }
-    println!("{}", String::from_utf8_lossy(&output.stdout));
+        if !status.success() {
+            bail!("qemu-img convert failed. {}", status);
+        }
+
+        vmdisk_name
+    };
 
     // Import disk to VM
     println!("--- importdisk...");
-    let output = Command::new("qm")
+    let status = Command::new("qm")
         .arg("importdisk")
         .arg(parameter.vm_id.to_string())
         .arg(&vmdisk_name)
         .arg(parameter.storage)
-        .output()
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
         .context("Failed to execute qm command")?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("qm importdisk failed: {}", stderr);
+    if !status.success() {
+        bail!("qm importdisk failed. {}", status);
     }
-    println!("{}", String::from_utf8_lossy(&output.stdout));
 
-    // Clean up temporary files
+    // Clean up temporary files (a passthrough .qcow2 input is the user's own file — keep it)
     println!("--- remove temp file...");
-    fs::remove_file(&vmdisk_name).context("Failed to remove temporary qcow2 file")?;
+    if !is_qcow2 {
+        fs::remove_file(&vmdisk_name).context("Failed to remove temporary qcow2 file")?;
+    }
 
     if !is_image_file {
         fs::remove_file(&processed_image_path).context("Failed to remove decompressed image file")?;
