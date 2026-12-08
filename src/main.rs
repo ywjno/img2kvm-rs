@@ -55,62 +55,24 @@ fn run(parameter: Parameter) -> Result<()> {
         .map(|s| s.to_lowercase())
         .context("File has no valid extension")?;
 
-    let mut is_image_file = false;
-    let mut input_format = "raw";
-    let processed_image_path = match extension.as_str() {
-        "bz2" | "bzip2" => decompress_bz2_file(image_path)?,
-        "gz" => decompress_gz_file(image_path)?,
-        "lzma" => decompress_lzma_file(image_path)?,
-        "xz" => decompress_xz_file(image_path)?,
-        "zst" | "zstd" => decompress_zst_file(image_path)?,
-        "zip" => decompress_zip_file(image_path)?,
-        "img" | "iso" | "raw" => {
-            is_image_file = true;
-            image_path
-        }
-        "qcow2" => {
-            is_image_file = true;
-            input_format = "qcow2";
-            image_path
-        }
+    let (processed_image_path, is_image_file) = match extension.as_str() {
+        "bz2" | "bzip2" => (decompress_bz2_file(image_path)?, false),
+        "gz" => (decompress_gz_file(image_path)?, false),
+        "lzma" => (decompress_lzma_file(image_path)?, false),
+        "xz" => (decompress_xz_file(image_path)?, false),
+        "zst" | "zstd" => (decompress_zst_file(image_path)?, false),
+        "zip" => (decompress_zip_file(image_path)?, false),
+        "img" | "iso" | "raw" | "qcow2" => (image_path, true),
         _ => bail!("Unsupported file extension: {}", extension),
     };
 
-    let is_qcow2 = extension.as_str() == "qcow2";
-    let vmdisk_name = if is_qcow2 {
-        println!("--- image file is qcow2, skip convert to qcow2");
-        processed_image_path.clone()
-    } else {
-        let vmdisk_name = WORK_DIR.join("img2kvm_temp.qcow2");
-
-        // Convert image to qcow2 format
-        println!("--- convert img to qcow2...");
-        let status = Command::new("qemu-img")
-            .arg("convert")
-            .arg("-f")
-            .arg(input_format)
-            .arg("-O")
-            .arg("qcow2")
-            .arg(&processed_image_path)
-            .arg(&vmdisk_name)
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status()
-            .context("Failed to execute qemu-img command")?;
-
-        if !status.success() {
-            bail!("qemu-img convert failed. {}", status);
-        }
-
-        vmdisk_name
-    };
-
-    // Import disk to VM
+    // Import disk to VM (qm importdisk auto-detects the source format and
+    // converts it into the target storage's format itself)
     println!("--- importdisk...");
     let status = Command::new("qm")
         .arg("importdisk")
         .arg(parameter.vm_id.to_string())
-        .arg(&vmdisk_name)
+        .arg(&processed_image_path)
         .arg(parameter.storage)
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -121,13 +83,9 @@ fn run(parameter: Parameter) -> Result<()> {
         bail!("qm importdisk failed. {}", status);
     }
 
-    // Clean up temporary files (a passthrough .qcow2 input is the user's own file — keep it)
-    println!("--- remove temp file...");
-    if !is_qcow2 {
-        fs::remove_file(&vmdisk_name).context("Failed to remove temporary qcow2 file")?;
-    }
-
+    // Clean up temporary files (passthrough inputs are the user's own files and are kept)
     if !is_image_file {
+        println!("--- remove temp file...");
         fs::remove_file(&processed_image_path).context("Failed to remove decompressed image file")?;
     }
 
