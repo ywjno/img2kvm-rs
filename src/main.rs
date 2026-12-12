@@ -1,7 +1,6 @@
 use std::env;
 use std::fs::{self, File};
-use std::io::IsTerminal;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::{exit, Command, Stdio};
 use std::sync::LazyLock;
@@ -169,118 +168,26 @@ impl<R: Read> Read for ProgressReader<R> {
     }
 }
 
-fn decompress_bz2_file(file_path: PathBuf) -> Result<PathBuf> {
-    println!("decompress bz2 file {}...", file_path.display());
+fn decompress_with<F>(file_path: PathBuf, ext: &str, run: F) -> Result<PathBuf>
+where
+    F: FnOnce(&mut ProgressReader<File>, &mut Vec<u8>) -> Result<usize>,
+{
+    println!("decompress {ext} file {}...", file_path.display());
 
-    let file = File::open(&file_path).with_context(|| format!("Failed to open bz2 file: {}", file_path.display()))?;
+    let file = File::open(&file_path).with_context(|| format!("Failed to open {ext} file: {}", file_path.display()))?;
     let total = file
         .metadata()
-        .with_context(|| format!("Failed to get metadata of bz2 file: {}", file_path.display()))?
+        .with_context(|| format!("Failed to get metadata of {ext} file: {}", file_path.display()))?
         .len();
     let mut progress = ProgressReader::new(file, total);
-    let mut decoder = MultiBzDecoder::new(&mut progress);
 
     let mut buffer = Vec::new();
-    decoder
-        .read_to_end(&mut buffer)
-        .context("Failed to decompress bz2 file")?;
-    drop(decoder);
-    progress.finish();
-
-    let file_stem = file_path.file_stem().context("Failed to get file stem from bz2 file")?;
-    let image_path = WORK_DIR.join(file_stem);
-
-    let mut image_file = File::create(&image_path)
-        .with_context(|| format!("Failed to create decompressed file: {}", image_path.display()))?;
-    image_file
-        .write_all(&buffer)
-        .context("Failed to write decompressed data")?;
-
-    Ok(image_path)
-}
-
-fn decompress_gz_file(file_path: PathBuf) -> Result<PathBuf> {
-    println!("decompress gz file {}...", file_path.display());
-
-    let file = File::open(&file_path).with_context(|| format!("Failed to open gz file: {}", file_path.display()))?;
-    let total = file
-        .metadata()
-        .with_context(|| format!("Failed to get metadata of gz file: {}", file_path.display()))?
-        .len();
-    let mut progress = ProgressReader::new(file, total);
-    let mut decoder = GzDecoder::new(&mut progress);
-
-    let mut buffer = Vec::new();
-    decoder
-        .read_to_end(&mut buffer)
-        .context("Failed to decompress gz file")?;
-    drop(decoder);
-    progress.finish();
-
-    let file_stem = file_path.file_stem().context("Failed to get file stem from gz file")?;
-    let image_path = WORK_DIR.join(file_stem);
-
-    let mut image_file = File::create(&image_path)
-        .with_context(|| format!("Failed to create decompressed file: {}", image_path.display()))?;
-    image_file
-        .write_all(&buffer)
-        .context("Failed to write decompressed data")?;
-
-    Ok(image_path)
-}
-
-fn decompress_xz_file(file_path: PathBuf) -> Result<PathBuf> {
-    println!("decompress xz file {}...", file_path.display());
-
-    let file = File::open(&file_path).with_context(|| format!("Failed to open xz file: {}", file_path.display()))?;
-    let total = file
-        .metadata()
-        .with_context(|| format!("Failed to get metadata of xz file: {}", file_path.display()))?
-        .len();
-    let mut progress = ProgressReader::new(file, total);
-    let mut reader = XzReader::new(&mut progress, true);
-
-    let mut buffer = Vec::new();
-    reader
-        .read_to_end(&mut buffer)
-        .context("Failed to decompress xz file")?;
-    drop(reader);
-    progress.finish();
-
-    let file_stem = file_path.file_stem().context("Failed to get file stem from xz file")?;
-    let image_path = WORK_DIR.join(file_stem);
-
-    let mut image_file = File::create(&image_path)
-        .with_context(|| format!("Failed to create decompressed file: {}", image_path.display()))?;
-    image_file
-        .write_all(&buffer)
-        .context("Failed to write decompressed data")?;
-
-    Ok(image_path)
-}
-
-fn decompress_lzma_file(file_path: PathBuf) -> Result<PathBuf> {
-    println!("decompress lzma file {}...", file_path.display());
-
-    let file = File::open(&file_path).with_context(|| format!("Failed to open lzma file: {}", file_path.display()))?;
-    let total = file
-        .metadata()
-        .with_context(|| format!("Failed to get metadata of lzma file: {}", file_path.display()))?
-        .len();
-    let mut progress = ProgressReader::new(file, total);
-    let mut reader =
-        LzmaReader::new_mem_limit(&mut progress, 64 * 1_024, None).context("Failed to create LZMA reader")?;
-
-    let mut buffer = Vec::new();
-    reader
-        .read_to_end(&mut buffer)
-        .context("Failed to decompress lzma file")?;
-    drop(reader);
+    run(&mut progress, &mut buffer)?;
     progress.finish();
 
     let file_stem = file_path
         .file_stem()
-        .context("Failed to get file stem from lzma file")?;
+        .with_context(|| format!("Failed to get file stem from {ext} file"))?;
     let image_path = WORK_DIR.join(file_stem);
 
     let mut image_file = File::create(&image_path)
@@ -292,34 +199,52 @@ fn decompress_lzma_file(file_path: PathBuf) -> Result<PathBuf> {
     Ok(image_path)
 }
 
+fn decompress_bz2_file(file_path: PathBuf) -> Result<PathBuf> {
+    let ext = "bz2";
+    decompress_with(file_path, ext, |p, buf| {
+        MultiBzDecoder::new(p)
+            .read_to_end(buf)
+            .with_context(|| format!("Failed to decompress {ext} file"))
+    })
+}
+
+fn decompress_gz_file(file_path: PathBuf) -> Result<PathBuf> {
+    let ext = "gz";
+    decompress_with(file_path, ext, |p, buf| {
+        GzDecoder::new(p)
+            .read_to_end(buf)
+            .with_context(|| format!("Failed to decompress {ext} file"))
+    })
+}
+
+fn decompress_xz_file(file_path: PathBuf) -> Result<PathBuf> {
+    let ext = "xz";
+    decompress_with(file_path, ext, |p, buf| {
+        XzReader::new(p, true)
+            .read_to_end(buf)
+            .with_context(|| format!("Failed to decompress {ext} file"))
+    })
+}
+
+fn decompress_lzma_file(file_path: PathBuf) -> Result<PathBuf> {
+    let ext = "lzma";
+    decompress_with(file_path, ext, |p, buf| {
+        let mut reader =
+            LzmaReader::new_mem_limit(p, 64 * 1_024, None).with_context(|| format!("Failed to create {ext} reader"))?;
+        reader
+            .read_to_end(buf)
+            .with_context(|| format!("Failed to decompress {ext} file"))
+    })
+}
+
 fn decompress_zst_file(file_path: PathBuf) -> Result<PathBuf> {
-    println!("decompress zst file {}...", file_path.display());
-
-    let file = File::open(&file_path).with_context(|| format!("Failed to open zst file: {}", file_path.display()))?;
-    let total = file
-        .metadata()
-        .with_context(|| format!("Failed to get metadata of zst file: {}", file_path.display()))?
-        .len();
-    let mut progress = ProgressReader::new(file, total);
-    let mut decoder = StreamingDecoder::new(&mut progress).context("Failed to create zst decoder")?;
-
-    let mut buffer = Vec::new();
-    decoder
-        .read_to_end(&mut buffer)
-        .context("Failed to decompress zst file")?;
-    drop(decoder);
-    progress.finish();
-
-    let file_stem = file_path.file_stem().context("Failed to get file stem from zst file")?;
-    let image_path = WORK_DIR.join(file_stem);
-
-    let mut image_file = File::create(&image_path)
-        .with_context(|| format!("Failed to create decompressed file: {}", image_path.display()))?;
-    image_file
-        .write_all(&buffer)
-        .context("Failed to write decompressed data")?;
-
-    Ok(image_path)
+    let ext = "zst";
+    decompress_with(file_path, ext, |p, buf| {
+        let mut decoder = StreamingDecoder::new(p).with_context(|| format!("Failed to create {ext} decoder"))?;
+        decoder
+            .read_to_end(buf)
+            .with_context(|| format!("Failed to decompress {ext} file"))
+    })
 }
 
 fn decompress_zip_file(file_path: PathBuf) -> Result<PathBuf> {
