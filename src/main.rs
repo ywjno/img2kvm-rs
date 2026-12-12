@@ -1,9 +1,11 @@
 use std::env;
 use std::fs::{self, File};
+use std::io::IsTerminal;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{exit, Command, Stdio};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use bzip2::read::MultiBzDecoder;
@@ -83,7 +85,7 @@ fn run(parameter: Parameter) -> Result<()> {
         bail!("qm importdisk failed. {}", status);
     }
 
-    // Clean up temporary files (passthrough inputs are the user's own files and are kept)
+    // Clean up temporary files (keep passthrough inputs)
     if !is_image_file {
         println!("--- remove temp file...");
         fs::remove_file(&processed_image_path).context("Failed to remove decompressed image file")?;
@@ -93,16 +95,97 @@ fn run(parameter: Parameter) -> Result<()> {
     Ok(())
 }
 
+/// Prints "Progress: x/y MB" while the stream is read (in place on terminals).
+/// Call `finish()` after consumption.
+struct ProgressReader<R> {
+    inner: R,
+    total: u64,
+    done: u64,
+    printed_done: u64,
+    is_tty: bool,
+    finished: bool,
+    last_print: Instant,
+}
+
+impl<R> ProgressReader<R> {
+    fn new(inner: R, total: u64) -> Self {
+        ProgressReader {
+            inner,
+            total,
+            done: 0,
+            printed_done: 0,
+            is_tty: std::io::stdout().is_terminal(),
+            finished: false,
+            last_print: Instant::now() - Duration::from_millis(200),
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if self.is_tty {
+            if (self.printed_done * 10) / (1024 * 1024) != (self.done * 10) / (1024 * 1024) {
+                self.print_progress(true);
+            } else {
+                println!();
+            }
+        } else if self.done > 0 {
+            self.print_progress(true);
+        }
+    }
+
+    fn print_progress(&mut self, newline: bool) {
+        let done_mb = self.done as f64 / (1024.0 * 1024.0);
+        let total_mb = self.total as f64 / (1024.0 * 1024.0);
+        if newline {
+            if self.is_tty {
+                print!("\rProgress: {done_mb:.1}/{total_mb:.1} MB\n");
+            } else {
+                println!("Progress: {done_mb:.1}/{total_mb:.1} MB");
+            }
+        } else {
+            print!("\rProgress: {done_mb:.1}/{total_mb:.1} MB");
+        }
+        self.printed_done = self.done;
+        let _ = std::io::stdout().flush();
+    }
+}
+
+impl<R: Read> Read for ProgressReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.done += n as u64;
+
+        if n == 0 {
+            self.finish();
+        } else if self.is_tty && self.last_print.elapsed() >= Duration::from_millis(100) {
+            self.last_print = Instant::now();
+            self.print_progress(false);
+        }
+
+        Ok(n)
+    }
+}
+
 fn decompress_bz2_file(file_path: PathBuf) -> Result<PathBuf> {
     println!("decompress bz2 file {}...", file_path.display());
 
     let file = File::open(&file_path).with_context(|| format!("Failed to open bz2 file: {}", file_path.display()))?;
-    let mut decoder = MultiBzDecoder::new(file);
+    let total = file
+        .metadata()
+        .with_context(|| format!("Failed to get metadata of bz2 file: {}", file_path.display()))?
+        .len();
+    let mut progress = ProgressReader::new(file, total);
+    let mut decoder = MultiBzDecoder::new(&mut progress);
 
     let mut buffer = Vec::new();
     decoder
         .read_to_end(&mut buffer)
         .context("Failed to decompress bz2 file")?;
+    drop(decoder);
+    progress.finish();
 
     let file_stem = file_path.file_stem().context("Failed to get file stem from bz2 file")?;
     let image_path = WORK_DIR.join(file_stem);
@@ -120,12 +203,19 @@ fn decompress_gz_file(file_path: PathBuf) -> Result<PathBuf> {
     println!("decompress gz file {}...", file_path.display());
 
     let file = File::open(&file_path).with_context(|| format!("Failed to open gz file: {}", file_path.display()))?;
-    let mut decoder = GzDecoder::new(file);
+    let total = file
+        .metadata()
+        .with_context(|| format!("Failed to get metadata of gz file: {}", file_path.display()))?
+        .len();
+    let mut progress = ProgressReader::new(file, total);
+    let mut decoder = GzDecoder::new(&mut progress);
 
     let mut buffer = Vec::new();
     decoder
         .read_to_end(&mut buffer)
         .context("Failed to decompress gz file")?;
+    drop(decoder);
+    progress.finish();
 
     let file_stem = file_path.file_stem().context("Failed to get file stem from gz file")?;
     let image_path = WORK_DIR.join(file_stem);
@@ -143,12 +233,19 @@ fn decompress_xz_file(file_path: PathBuf) -> Result<PathBuf> {
     println!("decompress xz file {}...", file_path.display());
 
     let file = File::open(&file_path).with_context(|| format!("Failed to open xz file: {}", file_path.display()))?;
-    let mut reader = XzReader::new(file, true);
+    let total = file
+        .metadata()
+        .with_context(|| format!("Failed to get metadata of xz file: {}", file_path.display()))?
+        .len();
+    let mut progress = ProgressReader::new(file, total);
+    let mut reader = XzReader::new(&mut progress, true);
 
     let mut buffer = Vec::new();
     reader
         .read_to_end(&mut buffer)
         .context("Failed to decompress xz file")?;
+    drop(reader);
+    progress.finish();
 
     let file_stem = file_path.file_stem().context("Failed to get file stem from xz file")?;
     let image_path = WORK_DIR.join(file_stem);
@@ -166,12 +263,20 @@ fn decompress_lzma_file(file_path: PathBuf) -> Result<PathBuf> {
     println!("decompress lzma file {}...", file_path.display());
 
     let file = File::open(&file_path).with_context(|| format!("Failed to open lzma file: {}", file_path.display()))?;
-    let mut reader = LzmaReader::new_mem_limit(file, 64 * 1_024, None).context("Failed to create LZMA reader")?;
+    let total = file
+        .metadata()
+        .with_context(|| format!("Failed to get metadata of lzma file: {}", file_path.display()))?
+        .len();
+    let mut progress = ProgressReader::new(file, total);
+    let mut reader =
+        LzmaReader::new_mem_limit(&mut progress, 64 * 1_024, None).context("Failed to create LZMA reader")?;
 
     let mut buffer = Vec::new();
     reader
         .read_to_end(&mut buffer)
         .context("Failed to decompress lzma file")?;
+    drop(reader);
+    progress.finish();
 
     let file_stem = file_path
         .file_stem()
@@ -191,12 +296,19 @@ fn decompress_zst_file(file_path: PathBuf) -> Result<PathBuf> {
     println!("decompress zst file {}...", file_path.display());
 
     let file = File::open(&file_path).with_context(|| format!("Failed to open zst file: {}", file_path.display()))?;
-    let mut decoder = StreamingDecoder::new(file).context("Failed to create zst decoder")?;
+    let total = file
+        .metadata()
+        .with_context(|| format!("Failed to get metadata of zst file: {}", file_path.display()))?
+        .len();
+    let mut progress = ProgressReader::new(file, total);
+    let mut decoder = StreamingDecoder::new(&mut progress).context("Failed to create zst decoder")?;
 
     let mut buffer = Vec::new();
     decoder
         .read_to_end(&mut buffer)
         .context("Failed to decompress zst file")?;
+    drop(decoder);
+    progress.finish();
 
     let file_stem = file_path.file_stem().context("Failed to get file stem from zst file")?;
     let image_path = WORK_DIR.join(file_stem);
@@ -220,7 +332,7 @@ fn decompress_zip_file(file_path: PathBuf) -> Result<PathBuf> {
         bail!("ZIP file is empty");
     }
 
-    let mut entity = archive
+    let entity = archive
         .by_index(0)
         .context("Failed to access first file in ZIP archive")?;
 
@@ -229,7 +341,11 @@ fn decompress_zip_file(file_path: PathBuf) -> Result<PathBuf> {
 
     let mut extracted_file = File::create(&image_path)
         .with_context(|| format!("Failed to create extracted file: {}", image_path.display()))?;
-    std::io::copy(&mut entity, &mut extracted_file).context("Failed to extract file from ZIP archive")?;
+
+    let total = entity.size();
+    let mut progress = ProgressReader::new(entity, total);
+    std::io::copy(&mut progress, &mut extracted_file).context("Failed to extract file from ZIP archive")?;
+    progress.finish();
 
     Ok(image_path)
 }
