@@ -10,6 +10,8 @@ The following command can conveniently convert an image file into the disk of a 
 $ img2kvm -f <IMG_FILE> --vm-id <VM_ID> -s <STORAGE>
 ```
 
+> **Breaking change (v0.3.0):** Starting with v0.3.0, there are breaking changes to the command-line arguments: `-n` was renamed to `-f`/`--image-file`, and `-i` is now `--vm-id` (long option only).
+
 At this point, the virtual machine will show an unused disk.
 
 For more help, please run `img2kvm -h`.

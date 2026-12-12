@@ -1,6 +1,6 @@
 [package]
 name = "img2kvm-rs"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "A utility that convert disk image in Proxmox VE. Supported PC x86_64."
 

@@ -45,6 +45,8 @@ jobs:
             img2kvm -f <IMAGE_FILE> --vm-id <VM_ID> -s <STORAGE>
             ```
 
+            > **Breaking change (v0.3.0):** Starting with v0.3.0, there are breaking changes to the command-line arguments: `-n` was renamed to `-f`/`--image-file`, and `-i` is now `--vm-id` (long option only).
+
             ### Example
             ```bash
             img2kvm -f openwrt-24.10.2.img.gz --vm-id 100 -s local-lvm
